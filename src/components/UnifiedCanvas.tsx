@@ -198,6 +198,10 @@ export const UnifiedCanvas = () => {
                     if (low < minPrice) minPrice = low;
                     if (high > maxPrice) maxPrice = high;
                 });
+
+                // 确保当前价格也参与缩放，否则末端价格线可能在可视区域之外
+                if (currentPrice < minPrice) minPrice = currentPrice;
+                if (currentPrice > maxPrice) maxPrice = currentPrice;
             } else {
                 minPrice = currentPrice * 0.99;
                 maxPrice = currentPrice * 1.01;
@@ -220,15 +224,17 @@ export const UnifiedCanvas = () => {
 
                 klines.forEach((k, i) => {
                     const kIndex = Math.floor(k.openTime / KLINE_INTERVAL);
-                    // 关键修改：如果这是最后一个 K 线（当前 K 线），使用动态位置
+                    // 如果这是最后一个 K 线（当前正在形成的 K 线），X 位置使用 Head 的动态位置，
+                    // Y 位置直接使用 currentPrice 来保证末端点跟随最新价格
                     let x;
+                    let y;
                     if (i === klines.length - 1) {
                         x = (currentKlineIndex + progress) * COLUMN_WIDTH - scrollX;
+                        y = mapPriceToY(currentPrice);
                     } else {
                         x = (kIndex + 0.5) * COLUMN_WIDTH - scrollX;
+                        y = mapPriceToY(parseFloat(k.close));
                     }
-
-                    const y = mapPriceToY(parseFloat(k.close));
 
                     if (i === 0) {
                         ctx.moveTo(x, y);
