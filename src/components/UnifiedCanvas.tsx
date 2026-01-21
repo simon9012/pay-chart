@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTradeStore } from '../store/tradeStore';
 
 // 常量定义
-const COLUMN_WIDTH = 100; // 每列宽度
+const COLUMN_WIDTH = 100; // 每列宽度（一个时间格）
 const ROW_HEIGHT = 100;   // 每行高度
-const KLINE_INTERVAL = 60 * 1000; // 1分钟
+const GRID_INTERVAL = 10 * 1000; // 每列代表 10 秒
 
 export const UnifiedCanvas = () => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -63,29 +63,24 @@ export const UnifiedCanvas = () => {
             const dpr = window.devicePixelRatio || 1;
             const width = canvas.width / dpr;
             const height = canvas.height / dpr;
+            // 左侧 K 线区域宽度（1/3），右侧下单区域宽度（2/3）
+            const klineAreaWidth = width / 3;
+            const orderAreaStartX = klineAreaWidth;
             const mousePos = mousePosRef.current;
 
-            // 1. 计算时间进度和偏移
+            // 1. 计算时间进度和偏移（按绝对时间映射到连续世界坐标）
             const now = Date.now();
-            let currentKlineIndex = 0;
-            let progress = 0;
+            const worldXFromTime = (time: number) =>
+                (time / GRID_INTERVAL) * COLUMN_WIDTH; // 每 10 秒一个格子
 
-            if (klines.length > 0) {
-                const lastKline = klines[klines.length - 1];
-                // 确保 openTime 是毫秒
-                const openTime = lastKline.openTime;
-                // 计算当前 K 线是第几个
-                currentKlineIndex = Math.floor(openTime / KLINE_INTERVAL);
-                progress = Math.min(1, Math.max(0, (now - openTime) / KLINE_INTERVAL));
-            } else {
-                currentKlineIndex = Math.floor(now / KLINE_INTERVAL);
-            }
+            // 当前时间所在的列索引（10 秒一列）
+            const currentColIndex = Math.floor(now / GRID_INTERVAL);
 
-            // Head 在世界坐标系中的 X 位置
-            const headWorldX = (currentKlineIndex + progress) * COLUMN_WIDTH;
+            // Head 在世界坐标系中的 X 位置（当前时间）
+            const headWorldX = worldXFromTime(now);
 
-            // 我们希望 Head 位于屏幕右侧约 60% 处
-            const targetScreenX = width * 0.6;
+            // 我们希望 Head 位于 K 线区域最右侧（即 1/3 处，位置不变）
+            const targetScreenX = klineAreaWidth;
             const targetScrollX = headWorldX - targetScreenX;
 
             // 平滑滚动
@@ -102,15 +97,47 @@ export const UnifiedCanvas = () => {
             ctx.save();
             ctx.scale(dpr, dpr);
 
-            // 2. 绘制网格和区块 (Order Blocks)
+            // 2. 绘制网格背景（包括 K 线区域和下单区域）
             const startColIndex = Math.floor(scrollX / COLUMN_WIDTH);
             const endColIndex = Math.floor((scrollX + width) / COLUMN_WIDTH) + 1;
             const rows = Math.ceil(height / ROW_HEIGHT);
 
+            // 先绘制 K 线区域的网格背景
             for (let c = startColIndex; c <= endColIndex; c++) {
                 const colX = c * COLUMN_WIDTH - scrollX;
+                
+                // 只绘制在 K 线区域内的网格
+                if (colX >= 0 && colX < klineAreaWidth) {
+                    // 绘制网格列线
+                    ctx.beginPath();
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+                    ctx.lineWidth = 1;
+                    ctx.moveTo(colX, 0);
+                    ctx.lineTo(colX, height);
+                    ctx.stroke();
 
-                // 绘制网格列线
+                    // 绘制网格行线
+                    for (let r = 0; r < rows; r++) {
+                        const rowY = r * ROW_HEIGHT;
+                        ctx.beginPath();
+                        ctx.moveTo(colX, rowY);
+                        ctx.lineTo(Math.min(colX + COLUMN_WIDTH, klineAreaWidth), rowY);
+                        ctx.stroke();
+                    }
+                }
+            }
+
+            // 3. 绘制下单区域的网格和区块
+            for (let c = startColIndex; c <= endColIndex; c++) {
+                // 使用与 K 线相同的世界坐标 → 屏幕坐标映射
+                const colX = c * COLUMN_WIDTH - scrollX;
+
+                // 只有当这一列落在下单区域（右侧 2/3）且仍在屏幕内时才绘制
+                if (colX + COLUMN_WIDTH <= orderAreaStartX || colX >= width) {
+                    continue;
+                }
+
+                // 绘制下单区域的网格列线
                 ctx.beginPath();
                 ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
                 ctx.lineWidth = 1;
@@ -118,7 +145,7 @@ export const UnifiedCanvas = () => {
                 ctx.lineTo(colX, height);
                 ctx.stroke();
 
-                // 绘制网格行线
+                // 绘制下单区域的网格行线
                 for (let r = 0; r < rows; r++) {
                     const rowY = r * ROW_HEIGHT;
                     ctx.beginPath();
@@ -127,8 +154,8 @@ export const UnifiedCanvas = () => {
                     ctx.stroke();
                 }
 
-                // 只有当这一列的时间大于当前 K 线时间时才显示下单块
-                if (c > currentKlineIndex) {
+                // 只有当这一列在当前时间之后时才显示下单块
+                if (c >= currentColIndex) {
                     const blocks = getBlocksForColumn(c, rows);
 
                     blocks.forEach((block) => {
@@ -139,6 +166,21 @@ export const UnifiedCanvas = () => {
                         const isHovered = mousePos &&
                             mousePos.x >= colX && mousePos.x < colX + COLUMN_WIDTH &&
                             mousePos.y >= rowY && mousePos.y < rowY + ROW_HEIGHT;
+
+                        // 显示规则：
+                        // 1）当前时间所在列以及其右侧两列（c in [currentColIndex, currentColIndex+2]）：
+                        //    只显示已下单的格子（未下单的隐藏）
+                        // 2）当前时间之前的所有列（c < currentColIndex）：外层条件已排除，不渲染任何格子
+                        // 3）当前时间右侧第 3 列及以后（c >= currentColIndex+3）：正常显示可下单格子
+                        const inNearFutureWindow =
+                            c >= currentColIndex && c <= currentColIndex + 2;
+                        if (inNearFutureWindow && !isOrdered) {
+                            // 当前列及右侧两列，只保留已下单格子
+                            return;
+                        }
+                        
+                        // 确保所有未来列都显示格子（除了当前列及右侧两列只显示已下单的）
+                        // 这样就不会有空列了
 
                         ctx.beginPath();
                         ctx.rect(colX + 1, rowY + 1, COLUMN_WIDTH - 2, ROW_HEIGHT - 2);
@@ -171,8 +213,8 @@ export const UnifiedCanvas = () => {
                     });
                 }
 
-                // 绘制时间轴标签
-                const date = new Date(c * KLINE_INTERVAL);
+                // 绘制时间轴标签（只在下单区域内）
+                const date = new Date(c * GRID_INTERVAL);
                 const timeStr = `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
 
                 ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
@@ -181,14 +223,14 @@ export const UnifiedCanvas = () => {
                 ctx.fillText(timeStr, colX + COLUMN_WIDTH / 2, height - 10);
             }
 
-            // 3. 绘制 K 线 (Overlay)
+            // 4. 绘制 K 线 (Overlay)
             let minPrice = Infinity;
             let maxPrice = -Infinity;
 
             const visibleKlines = klines.filter(k => {
-                const kIndex = Math.floor(k.openTime / KLINE_INTERVAL);
-                const kX = kIndex * COLUMN_WIDTH - scrollX;
-                return kX > -COLUMN_WIDTH && kX < width;
+                const kX = worldXFromTime(k.openTime) - scrollX;
+                // 只考虑落在左侧 K 线区域内的点
+                return kX > -COLUMN_WIDTH && kX < klineAreaWidth;
             });
 
             if (visibleKlines.length > 0) {
@@ -222,39 +264,57 @@ export const UnifiedCanvas = () => {
                 ctx.lineWidth = 2;
                 ctx.lineJoin = 'round';
 
-                klines.forEach((k, i) => {
-                    const kIndex = Math.floor(k.openTime / KLINE_INTERVAL);
-                    // 如果这是最后一个 K 线（当前正在形成的 K 线），X 位置使用 Head 的动态位置，
-                    // Y 位置直接使用 currentPrice 来保证末端点跟随最新价格
-                    let x;
-                    let y;
+                // 找到第一根可见的 K 线
+                let firstVisibleIndex = 0;
+                for (let i = 0; i < klines.length; i++) {
+                    const kX = worldXFromTime(klines[i].openTime) - scrollX;
+                    if (kX >= -COLUMN_WIDTH) {
+                        firstVisibleIndex = i;
+                        break;
+                    }
+                }
+
+                // 从屏幕最左侧（x=0）开始画 K 线（限制在 K 线区域内）
+                const firstK = klines[firstVisibleIndex];
+                const firstKX = worldXFromTime(firstK.openTime) - scrollX;
+                const startY = mapPriceToY(parseFloat(firstK.close));
+
+                // 如果第一根 K 线不在最左侧，从 x=0 开始，使用第一根 K 线的价格
+                if (firstKX > 0) {
+                    ctx.moveTo(0, startY);
+                } else {
+                    ctx.moveTo(firstKX, startY);
+                }
+
+                // 绘制所有可见的 K 线
+                for (let i = firstVisibleIndex; i < klines.length; i++) {
+                    const k = klines[i];
+                    let x = worldXFromTime(k.openTime) - scrollX;
+                    let y = mapPriceToY(parseFloat(k.close));
+
+                    // 最后一根 K 线末端使用当前时间 & 当前价格
                     if (i === klines.length - 1) {
-                        x = (currentKlineIndex + progress) * COLUMN_WIDTH - scrollX;
+                        x = headWorldX - scrollX;
                         y = mapPriceToY(currentPrice);
-                    } else {
-                        x = (kIndex + 0.5) * COLUMN_WIDTH - scrollX;
-                        y = mapPriceToY(parseFloat(k.close));
                     }
 
-                    if (i === 0) {
-                        ctx.moveTo(x, y);
-                    } else {
-                        // 贝塞尔曲线平滑
+                    // 如果是第一根点且从 x=0 开始画的，直接 lineTo 到实际位置
+                    if (i === firstVisibleIndex && firstKX > 0) {
+                        ctx.lineTo(x, y);
+                    } else if (i > firstVisibleIndex) {
+                        // 贝塞尔曲线平滑连接
                         const prevK = klines[i - 1];
-                        // 同样，如果前一个点也是动态的（不应该发生，除非只有一个点），逻辑是一样的
-                        // 但历史点通常是静态居中
-                        const prevIndex = Math.floor(prevK.openTime / KLINE_INTERVAL);
-                        const prevX = (prevIndex + 0.5) * COLUMN_WIDTH - scrollX;
+                        const prevX = worldXFromTime(prevK.openTime) - scrollX;
                         const prevY = mapPriceToY(parseFloat(prevK.close));
 
                         const cp1x = (prevX + x) / 2;
                         ctx.bezierCurveTo(cp1x, prevY, cp1x, y, x, y);
                     }
-                });
+                }
                 ctx.stroke();
 
-                // 绘制最新价格点 (Head)
-                const headX = (currentKlineIndex + progress) * COLUMN_WIDTH - scrollX;
+                // 绘制最新价格点 (Head) —— 固定在 K 线区域最右侧附近
+                const headX = headWorldX - scrollX;
                 const headY = mapPriceToY(currentPrice);
 
                 ctx.beginPath();
@@ -268,7 +328,7 @@ export const UnifiedCanvas = () => {
                 ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
                 ctx.fill();
 
-                // 绘制当前价格线 (水平虚线)
+                // 绘制当前价格线 (水平虚线) —— 从屏幕最左侧到最右侧
                 ctx.beginPath();
                 ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
                 ctx.lineWidth = 1;
@@ -278,7 +338,7 @@ export const UnifiedCanvas = () => {
                 ctx.stroke();
                 ctx.setLineDash([]);
 
-                // 绘制当前价格标签
+                // 绘制当前价格标签 —— 显示在屏幕最右侧
                 ctx.fillStyle = '#FF69B4';
                 ctx.fillRect(width - 60, headY - 10, 60, 20);
                 ctx.fillStyle = '#FFF';
@@ -306,17 +366,27 @@ export const UnifiedCanvas = () => {
         const x = clientX - rect.left;
         const y = clientY - rect.top;
 
-        // 转换回世界坐标
-        const worldX = x + scrollOffsetRef.current;
+        // 左侧 1/3 为 K 线区域，右侧 2/3 为下单区域
+        const klineAreaWidth = rect.width / 3;
+        // 如果点击在 K 线区域内，不触发下单交互
+        if (x < klineAreaWidth) {
+            return;
+        }
 
+        // 转换回世界坐标：
+        // 注意：下单区域的绘制使用的是与 K 线相同的 worldX → 屏幕坐标映射：
+        //   colX = c * COLUMN_WIDTH - scrollX
+        // 只是通过判断 colX 是否落在右侧 2/3 来决定是否绘制。
+        // 因此这里点击时也应该直接用相同的映射，不能再减去 klineAreaWidth 偏移。
+        const worldX = x + scrollOffsetRef.current;
         const colIndex = Math.floor(worldX / COLUMN_WIDTH);
         const rowIndex = Math.floor(y / ROW_HEIGHT);
 
         // 只能交互未来的块
         const now = Date.now();
-        const currentKlineIndex = Math.floor(now / KLINE_INTERVAL);
+        const currentColIndex = Math.floor(now / GRID_INTERVAL);
 
-        if (colIndex > currentKlineIndex) {
+        if (colIndex >= currentColIndex) {
             if (isClick) {
                 const blockId = `col_${colIndex}_row_${rowIndex}`;
                 if (!orderedBlockIds.has(blockId)) {

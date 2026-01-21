@@ -16,10 +16,10 @@ function App() {
   useEffect(() => {
     setLoading(true);
 
-    // 初始化：获取 K 线数据
+    // 初始化：获取 K 线数据（改为 1 秒 K 线）
     const initData = async () => {
       try {
-        const klines = await binanceService.getKlines(symbol, '1m', 100);
+        const klines = await binanceService.getKlines(symbol, '1s', 100);
         setKlines(klines);
 
         // 初始化价格历史
@@ -48,8 +48,8 @@ function App() {
       addPricePoint(Date.now(), priceNum);
     });
 
-    // 订阅 K 线更新
-    binanceService.subscribeKline(symbol, '1m', (kline) => {
+    // 订阅 K 线更新（1 秒 K 线）
+    binanceService.subscribeKline(symbol, '1s', (kline) => {
       addKline(kline);
       const price = parseFloat(kline.close);
       setCurrentPrice(price);
