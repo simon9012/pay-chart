@@ -105,7 +105,7 @@ export const UnifiedCanvas = () => {
             // 先绘制 K 线区域的网格背景
             for (let c = startColIndex; c <= endColIndex; c++) {
                 const colX = c * COLUMN_WIDTH - scrollX;
-                
+
                 // 只绘制在 K 线区域内的网格
                 if (colX >= 0 && colX < klineAreaWidth) {
                     // 绘制网格列线
@@ -178,7 +178,7 @@ export const UnifiedCanvas = () => {
                             // 当前列及右侧两列，只保留已下单格子
                             return;
                         }
-                        
+
                         // 确保所有未来列都显示格子（除了当前列及右侧两列只显示已下单的）
                         // 这样就不会有空列了
 
